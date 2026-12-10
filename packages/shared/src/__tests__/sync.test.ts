@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   ClockSync,
+  StartLatency,
   SyncCorrector,
   driftAction,
   getPlaybackPosition,
+  getScheduledStartIn,
   getTrackEndsAt,
 } from '../sync';
 import type { PlaybackState, Track } from '../types';
@@ -230,5 +232,52 @@ describe('SyncCorrector', () => {
     expect(c.strikes).toBe(0);
     expect(c.thresholdMs).toBe(300);
     expect(c.decide(input(-500, 70_000, 1))).toMatchObject({ action: 'seek', reason: 'buffered' });
+  });
+});
+
+describe('scheduled starts (live sync)', () => {
+  const scheduled: PlaybackState = {
+    status: 'playing',
+    track,
+    positionMs: 30_000,
+    updatedAt: 10_000,
+  };
+
+  it('holds the position until the scheduled start, then runs from it', () => {
+    expect(getPlaybackPosition(scheduled, 9_000)).toBe(30_000);
+    expect(getPlaybackPosition(scheduled, 10_000)).toBe(30_000);
+    expect(getPlaybackPosition(scheduled, 12_500)).toBe(32_500);
+  });
+
+  it('reports the time left until the start', () => {
+    expect(getScheduledStartIn(scheduled, 8_500)).toBe(1_500);
+    expect(getScheduledStartIn(scheduled, 10_000)).toBe(0);
+    expect(getScheduledStartIn(scheduled, 50_000)).toBe(0);
+    expect(getScheduledStartIn({ ...scheduled, status: 'paused' }, 8_500)).toBe(0);
+    expect(getScheduledStartIn({ ...scheduled, track: null }, 8_500)).toBe(0);
+  });
+
+  it('ends the track a full length after the scheduled start', () => {
+    expect(getTrackEndsAt(scheduled)).toBe(10_000 + 170_000);
+  });
+
+  it('fires earlier after a late start and later after an early one', () => {
+    const latency = new StartLatency();
+    expect(latency.ms).toBe(120);
+    latency.learn(-80);
+    expect(latency.ms).toBe(160);
+    latency.learn(60);
+    expect(latency.ms).toBe(130);
+  });
+
+  it('stays within bounds and ignores implausible readings', () => {
+    const latency = new StartLatency();
+    latency.learn(600);
+    expect(latency.ms).toBe(0);
+    latency.learn(-5_000);
+    latency.learn(Number.NaN);
+    expect(latency.ms).toBe(0);
+    for (let i = 0; i < 10; i++) latency.learn(-700);
+    expect(latency.ms).toBe(800);
   });
 });

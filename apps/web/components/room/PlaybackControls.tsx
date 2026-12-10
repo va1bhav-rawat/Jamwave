@@ -25,6 +25,7 @@ export function PlaybackControls() {
   const canControl = useRoomStore(selectCanControl);
   const me = useRoomStore(selectMe);
   const localDurationMs = useRoomStore((s) => s.sync.localDurationMs);
+  const syncing = useRoomStore((s) => s.sync.liveStart !== 'idle');
   const volume = useRoomStore((s) => s.volume);
   const setVolume = useRoomStore((s) => s.setVolume);
   const videoSize = useRoomStore((s) => s.videoSize);
@@ -115,7 +116,7 @@ export function PlaybackControls() {
           <>
             <Button
               size="icon"
-              className="h-11 w-11"
+              className={cn('h-11 w-11', syncing && 'animate-pulse-ring')}
               aria-label={playing ? 'Pause for everyone' : 'Play for everyone'}
               disabled={!track && (snapshot?.queue.length ?? 0) === 0}
               onClick={() => run(() => (playing ? jam.pause() : jam.play()))}
@@ -138,7 +139,8 @@ export function PlaybackControls() {
           </>
         ) : (
           <span className="rounded-full border border-border px-3 py-1.5 text-xs text-fg-muted">
-            {playing ? 'Playing' : track ? 'Paused' : 'Idle'} · host controls playback
+            {syncing ? 'Syncing' : playing ? 'Playing' : track ? 'Paused' : 'Idle'} · host controls
+            playback
           </span>
         )}
 

@@ -1,9 +1,15 @@
 'use client';
 
-import { SyncCorrector, TIMING, getPlaybackPosition, type PlaybackState } from '@jamwave/shared';
+import {
+  StartLatency,
+  SyncCorrector,
+  TIMING,
+  getPlaybackPosition,
+  type PlaybackState,
+} from '@jamwave/shared';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { serverNow } from './clock';
-import { useRoomStore } from './store';
+import { useRoomStore, type LiveStart } from './store';
 
 type YTNamespace = typeof YT;
 
@@ -75,8 +81,30 @@ const COMMAND_ECHO_MS = 1_500;
 /** After a click inside the video, give the server this long to confirm before re-syncing. */
 const USER_HOLD_MS = 4_000;
 
+/**
+ * A scheduled ("live sync") start in progress: the video is loaded and held paused at the start
+ * position, and play is pressed just before the room's start instant.
+ */
+interface ArmedStart {
+  /** Server time at which playback must be moving. */
+  startAt: number;
+  /** Where the player is parked until then (ms into the track). */
+  positionMs: number;
+  /** loading: not parked yet · ready: parked and paused · fired: play was pressed. */
+  phase: 'loading' | 'ready' | 'fired';
+  timer: ReturnType<typeof setTimeout> | null;
+  firedAt: number;
+}
+
 export interface SyncedPlayerOptions {
   volume: number;
+  /**
+   * Live sync is on in this room: hold the player for starts the server scheduled ahead of time.
+   * Off, the hook behaves exactly as it did before the feature existed.
+   */
+  scheduledStarts: boolean;
+  /** Extra delay of this device's speakers (ms); the player runs that far ahead of the room. */
+  audioDelayMs: number;
   onEnded: (trackId: string) => void;
   onError: (trackId: string, code: number) => void;
   /** The player learned the length of a track the room did not know (pasted without an API key). */
@@ -142,6 +170,14 @@ export function useSyncedPlayer(
   const lastState = useRef(-1);
   /** When we issued a seek that has not resumed playback yet (to measure what seeks cost here). */
   const seekIssuedAt = useRef<number | null>(null);
+  /** The scheduled start being prepared or fired, if any. */
+  const armedRef = useRef<ArmedStart | null>(null);
+  /** The player was muted by us while it loads for a scheduled start. */
+  const prerollMuted = useRef(false);
+  /** How early this device presses play for a scheduled start. */
+  const startLatency = useRef(new StartLatency());
+  /** A scheduled start just happened; the next drift reading says how accurate it was. */
+  const awaitingStartDrift = useRef(false);
   const setSync = useRoomStore((s) => s.setSync);
 
   // Keep the latest props reachable from timers and player callbacks.
@@ -152,12 +188,50 @@ export function useSyncedPlayer(
 
   const expectedMs = useCallback(() => {
     const current = playbackRef.current;
-    return current ? getPlaybackPosition(current, serverNow()) : 0;
+    if (!current) return 0;
+    const position = getPlaybackPosition(current, serverNow());
+    // Speakers that play late (Bluetooth) are compensated by running the player ahead.
+    return current.status === 'playing' ? position + optionsRef.current.audioDelayMs : position;
   }, []);
 
   const markCommand = useCallback(() => {
     lastCommandAt.current = Date.now();
   }, []);
+
+  const applyVolume = useCallback((player: YT.Player) => {
+    try {
+      const volume = optionsRef.current.volume;
+      if (volume <= 0) player.mute();
+      else {
+        player.unMute();
+        player.setVolume(volume);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setLiveStart = useCallback(
+    (liveStart: LiveStart) => {
+      if (useRoomStore.getState().sync.liveStart !== liveStart) setSync({ liveStart });
+    },
+    [setSync],
+  );
+
+  /** Drop a scheduled start (a newer room state, or it is done / missed) and restore the sound. */
+  const disarm = useCallback(
+    (next: LiveStart = 'idle') => {
+      const arm = armedRef.current;
+      if (arm?.timer) clearTimeout(arm.timer);
+      armedRef.current = null;
+      if (prerollMuted.current) {
+        prerollMuted.current = false;
+        if (playerRef.current) applyVolume(playerRef.current);
+      }
+      setLiveStart(next);
+    },
+    [applyVolume, setLiveStart],
+  );
 
   /** Seek while playing, remembering when, so the resume time can be measured. */
   const issueSeek = useCallback(
@@ -176,8 +250,55 @@ export function useSyncedPlayer(
     stalledTicks.current = 0;
   }, []);
 
+  /** The scheduled instant (minus this device's start latency) has come: press play. */
+  const fire = useCallback(() => {
+    const arm = armedRef.current;
+    const player = playerRef.current;
+    if (!arm || !player) return;
+    arm.timer = null;
+    try {
+      const lateBy = serverNow() - (arm.startAt - startLatency.current.ms);
+      if (arm.phase === 'ready' && lateBy < TIMING.LIVE_LATE_MS) {
+        prerollMuted.current = false;
+        applyVolume(player);
+        markCommand();
+        arm.phase = 'fired';
+        arm.firedAt = Date.now();
+        player.playVideo();
+        return;
+      }
+      // Not loaded in time (slow network, an ad, a throttled tab): start late and catch up.
+      disarm('late');
+      issueSeek(player, expectedMs() + corrector.current.lookaheadMs);
+      player.playVideo();
+      beginLoad();
+    } catch {
+      disarm();
+    }
+  }, [applyVolume, markCommand, disarm, issueSeek, expectedMs, beginLoad]);
+
+  /** Wake up shortly before the start, then time the last stretch against the fresh clock. */
+  const scheduleFire = useCallback(
+    (arm: ArmedStart) => {
+      const remaining = () => arm.startAt - startLatency.current.ms - serverNow();
+      arm.timer = setTimeout(
+        () => {
+          if (armedRef.current !== arm) return;
+          const rest = remaining();
+          if (rest > 1) arm.timer = setTimeout(fire, rest);
+          else fire();
+        },
+        Math.max(0, remaining() - 25),
+      );
+    },
+    [fire],
+  );
+
   const handleUserSeek = useCallback(
-    (player: YT.Player, positionMs: number) => {
+    (player: YT.Player, playerMs: number) => {
+      // The player runs ahead of the room by this device's audio delay while playing.
+      const ahead = playbackRef.current?.status === 'playing' ? optionsRef.current.audioDelayMs : 0;
+      const positionMs = Math.max(0, playerMs - ahead);
       if (optionsRef.current.onUserSeek?.(positionMs)) {
         holdUntil.current = Date.now() + USER_HOLD_MS;
         return;
@@ -242,7 +363,28 @@ export function useSyncedPlayer(
             const state = event.data as number;
             setSync({ playerState: STATE_NAMES[state] ?? String(state) });
             const current = playbackRef.current;
+            const arm = armedRef.current;
+            if (arm?.phase === 'loading') {
+              // Loading for a scheduled start: let it begin (muted), then park it paused.
+              if (state === yt.PlayerState.PLAYING) {
+                markCommand();
+                event.target.pauseVideo();
+              } else if (state === yt.PlayerState.PAUSED) {
+                markCommand();
+                event.target.seekTo(arm.positionMs / 1000, true);
+                arm.phase = 'ready';
+              }
+            } else if (arm?.phase === 'fired' && state === yt.PlayerState.PLAYING) {
+              // Started together. The next drift check measures how close it came.
+              armedRef.current = null;
+              awaitingStartDrift.current = true;
+              lastDrift.current = null;
+              setSync({ liveStart: 'idle', startCostMs: Date.now() - arm.firedAt });
+            } else if (!arm && state === yt.PlayerState.PLAYING) {
+              setLiveStart('idle');
+            }
             const isUserAction =
+              !arm &&
               !!current?.track &&
               loadedTrackRef.current === current.track.id &&
               document.visibilityState === 'visible' &&
@@ -327,6 +469,7 @@ export function useSyncedPlayer(
 
     return () => {
       destroyed = true;
+      disarm();
       setReady(false);
       try {
         playerRef.current?.destroy();
@@ -354,6 +497,7 @@ export function useSyncedPlayer(
     holdUntil.current = 0;
     lastDrift.current = null;
     pendingSeek.current = null;
+    disarm();
     if (!trackId || !videoId) {
       if (loadedTrackRef.current !== null) {
         try {
@@ -365,6 +509,52 @@ export function useSyncedPlayer(
       }
       loadedTrackRef.current = null;
       setSync({ needsGesture: false });
+      return;
+    }
+    const startsIn = status === 'playing' ? updatedAt - serverNow() : 0;
+    if (optionsRef.current.scheduledStarts && startsIn > TIMING.LIVE_ARM_MIN_MS) {
+      // Live sync: the room starts (or resumes, or lands a seek) at `updatedAt`, a moment from
+      // now. Park the player paused at the start position and press play at that instant.
+      const target = positionMs + optionsRef.current.audioDelayMs;
+      const arm: ArmedStart = {
+        startAt: updatedAt,
+        positionMs: target,
+        phase: 'loading',
+        timer: null,
+        firedAt: 0,
+      };
+      armedRef.current = arm;
+      awaitingStartDrift.current = false;
+      setLiveStart('waiting');
+      try {
+        const state = player.getPlayerState();
+        const sameTrack = loadedTrackRef.current === trackId;
+        markCommand();
+        if (sameTrack && state === YT.PlayerState.PAUSED) {
+          player.seekTo(target / 1000, true);
+          arm.phase = 'ready';
+        } else if (
+          sameTrack &&
+          (state === YT.PlayerState.PLAYING || state === YT.PlayerState.BUFFERING)
+        ) {
+          // A seek while playing: everyone stops, then lands on the new position together.
+          player.pauseVideo();
+        } else {
+          if (!sameTrack) {
+            loadedTrackRef.current = trackId;
+            hasPlayed.current = false;
+            corrector.current.reset();
+          }
+          // The video has to start once before it can be parked; nobody should hear that.
+          prerollMuted.current = true;
+          player.mute();
+          player.loadVideoById({ videoId, startSeconds: target / 1000 });
+        }
+        beginLoad();
+        scheduleFire(arm);
+      } catch {
+        disarm();
+      }
       return;
     }
     const startSeconds = expectedMs() / 1000;
@@ -415,6 +605,9 @@ export function useSyncedPlayer(
     markCommand,
     beginLoad,
     issueSeek,
+    disarm,
+    setLiveStart,
+    scheduleFire,
   ]);
 
   // One sync check: correct drift, restart a stalled player, and spot seeks made in YouTube's UI.
@@ -423,6 +616,13 @@ export function useSyncedPlayer(
     const current = playbackRef.current;
     if (!player || !current?.track || loadedTrackRef.current !== current.track.id) return;
     if (Date.now() < holdUntil.current) return;
+    const arm = armedRef.current;
+    if (arm) {
+      // A scheduled start owns the player until it has had a fair chance to begin.
+      if (serverNow() < arm.startAt + TIMING.LIVE_START_GRACE_MS) return;
+      // It never started (autoplay blocked?): hand over to the normal stall handling.
+      disarm();
+    }
     let state: number;
     try {
       state = player.getPlayerState();
@@ -438,6 +638,11 @@ export function useSyncedPlayer(
         const currentMs = player.getCurrentTime() * 1000;
         const drift = currentMs - expectedMs();
         setSync({ drift: Math.round(drift) });
+        if (awaitingStartDrift.current) {
+          awaitingStartDrift.current = false;
+          startLatency.current.learn(drift);
+          setSync({ startDriftMs: Math.round(drift), startLatencyMs: startLatency.current.ms });
+        }
         stalledTicks.current = 0;
         const previous = lastDrift.current;
         lastDrift.current = drift;
@@ -491,7 +696,7 @@ export function useSyncedPlayer(
           player.seekTo(expectedMs() / 1000, true);
           player.playVideo();
         } else if (stalledTicks.current >= 4) {
-          setSync({ needsGesture: true });
+          setSync({ needsGesture: true, liveStart: 'idle' });
         }
       }
     } else if (current.status === 'paused') {
@@ -514,7 +719,7 @@ export function useSyncedPlayer(
         }
       }
     }
-  }, [expectedMs, setSync, markCommand, handleUserSeek, issueSeek]);
+  }, [expectedMs, setSync, markCommand, handleUserSeek, issueSeek, disarm]);
 
   // Drift loop.
   useEffect(() => {
@@ -532,6 +737,8 @@ export function useSyncedPlayer(
       const current = playbackRef.current;
       if (!player || !current?.track || loadedTrackRef.current !== current.track.id) return;
       if (current.status !== 'playing') return;
+      // A scheduled start is pending: its own timer decides between on time and catching up.
+      if (armedRef.current) return;
       try {
         const state = player.getPlayerState();
         // Fresh baseline: nothing that happened while hidden should look like a user seek.
@@ -566,22 +773,17 @@ export function useSyncedPlayer(
   useEffect(() => {
     const player = playerRef.current;
     if (!ready || !player) return;
-    try {
-      if (options.volume <= 0) player.mute();
-      else {
-        player.unMute();
-        player.setVolume(options.volume);
-      }
-    } catch {
-      // ignore
-    }
-  }, [ready, options.volume]);
+    // While a scheduled start is loading the player stays muted; the level is applied when it fires.
+    if (prerollMuted.current) return;
+    applyVolume(player);
+  }, [ready, options.volume, applyVolume]);
 
   const resume = useCallback(() => {
     const player = playerRef.current;
     const current = playbackRef.current;
     if (!player || !current?.track) return;
     try {
+      disarm();
       markCommand();
       player.unMute();
       player.seekTo(expectedMs() / 1000, true);
@@ -591,7 +793,7 @@ export function useSyncedPlayer(
     } catch {
       // ignore
     }
-  }, [expectedMs, setSync, markCommand, beginLoad]);
+  }, [expectedMs, setSync, markCommand, beginLoad, disarm]);
 
   return { ready, resume };
 }

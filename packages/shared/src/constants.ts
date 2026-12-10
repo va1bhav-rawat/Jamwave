@@ -19,9 +19,9 @@ export const LIMITS = {
 export const TIMING = {
   RECLAIM_GRACE_MS: 60_000,
   ROOM_EMPTY_TTL_MS: 10 * 60_000,
-  CLOCK_SAMPLES: 8,
-  CLOCK_INITIAL_BURST: 5,
-  CLOCK_BURST_INTERVAL_MS: 250,
+  CLOCK_SAMPLES: 12,
+  CLOCK_INITIAL_BURST: 8,
+  CLOCK_BURST_INTERVAL_MS: 200,
   CLOCK_RESAMPLE_MS: 30_000,
   DRIFT_CHECK_MS: 1_000,
   HARD_SEEK_THRESHOLD_MS: 300,
@@ -42,6 +42,21 @@ export const TIMING = {
   SYNC_MAX_LOOKAHEAD_MS: 1_500,
   LOAD_GRACE_MS: 8_000,
   TRACK_END_SLACK_MS: 400,
+  /** Live sync: how far ahead of "now" the server schedules the start of a new track. */
+  LIVE_START_LEAD_MS: 1_500,
+  /** Live sync: the shorter lead for a resume or a seek, where the video is already loaded. */
+  LIVE_RESUME_LEAD_MS: 500,
+  /** Live sync: a start scheduled closer than this is not worth holding the player for. */
+  LIVE_ARM_MIN_MS: 120,
+  /** Live sync: first guess at the time between the play command and playback moving. */
+  LIVE_START_LATENCY_MS: 120,
+  LIVE_MAX_START_LATENCY_MS: 800,
+  /** Live sync: a player that fires this late (or is not loaded yet) catches up by seeking. */
+  LIVE_LATE_MS: 150,
+  /** Live sync: how long after the scheduled start a player may still be "starting". */
+  LIVE_START_GRACE_MS: 3_000,
+  /** Largest per-device audio delay (Bluetooth speakers) a listener can compensate for. */
+  AUDIO_DELAY_MAX_MS: 500,
 } as const;
 
 export const REACTION_EMOJIS = ['🔥', '❤️', '🎉', '😂', '😍', '🕺', '👏', '😭'] as const;

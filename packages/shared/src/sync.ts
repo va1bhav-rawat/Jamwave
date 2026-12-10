@@ -25,6 +25,35 @@ export function getTrackEndsAt(playback: PlaybackState): number | null {
   return playback.updatedAt + (playback.track.durationMs - playback.positionMs);
 }
 
+/**
+ * How long until a scheduled start (ms); 0 when playback is not waiting for one.
+ * Live sync puts `updatedAt` a moment in the future so that every device can start together.
+ */
+export function getScheduledStartIn(playback: PlaybackState, serverNow: number): number {
+  if (playback.status !== 'playing' || !playback.track) return 0;
+  return Math.max(0, playback.updatedAt - serverNow);
+}
+
+/**
+ * Learns how early this device must press play for playback to be moving at the scheduled
+ * instant. Fed with the drift measured just after each scheduled start (player minus room, ms):
+ * a player that came out behind needs to fire earlier next time, and the other way round.
+ */
+export class StartLatency {
+  private value: number = TIMING.LIVE_START_LATENCY_MS;
+
+  get ms(): number {
+    return this.value;
+  }
+
+  /** `driftMs` is negative when the player started late. Implausible readings are ignored. */
+  learn(driftMs: number): void {
+    if (!Number.isFinite(driftMs) || Math.abs(driftMs) > TIMING.LIVE_MAX_START_LATENCY_MS) return;
+    const next = this.value - driftMs / 2;
+    this.value = Math.round(Math.max(0, Math.min(next, TIMING.LIVE_MAX_START_LATENCY_MS)));
+  }
+}
+
 export interface ClockSample {
   /** serverTime - localTime */
   offset: number;

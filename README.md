@@ -11,6 +11,7 @@ Music plays through YouTube's official embedded player, so the catalogue is enor
 - Optional accounts: sign up with email + password or with Google, then optionally pick a unique username (it defaults to the part of the email before the @); sign in with username or email (stored in MongoDB)
 - Search YouTube or paste a video / playlist link into a shared queue (reorder, play next, remove)
 - Server-authoritative sync: every browser follows one master clock, drift corrected under ~300 ms
+- Live sync (on by default, host can switch it off in the room header): starts, resumes and seeks are scheduled a moment ahead (1.5 s for a new song, 0.5 s otherwise) so every device presses play at the same instant; each listener can also compensate for a Bluetooth speaker's delay
 - Play / pause / seek / skip / add songs: the host decides who may, for everyone at once or person by person, and can remove people from the jam; majority vote-to-skip
 - Playlists for accounts: save songs from a jam or by YouTube link, add a playlist to any jam's queue, or start a jam from one
 - Public profiles (`/u/<username>`) with playlists and friends; find people and send friend requests on `/people`
