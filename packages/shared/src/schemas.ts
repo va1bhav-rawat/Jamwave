@@ -99,6 +99,7 @@ export const roomSettingsSchema = z.object({
   everyoneControls: z.boolean().optional(),
   anyoneCanAdd: z.boolean().optional(),
   voteSkipEnabled: z.boolean().optional(),
+  liveSync: z.boolean().optional(),
 });
 
 export const hostTransferSchema = z.object({ participantId: z.string().min(1) });

@@ -7,6 +7,7 @@ import { LogoMark } from '@/components/brand/Logo';
 import { Button } from '@/components/ui/button';
 import { leaveRoom } from '@/lib/jamClient';
 import { selectIsHost, useRoomStore } from '@/lib/store';
+import { LiveSyncControl } from './LiveSync';
 import { SettingsDialog } from './SettingsDialog';
 import { ShareDialog } from './ShareDialog';
 
@@ -47,6 +48,7 @@ export function RoomHeader() {
           </div>
         </div>
         <div className="ml-auto flex items-center gap-1.5">
+          <LiveSyncControl />
           <ShareDialog>
             <Button variant="secondary" size="sm" className="gap-2">
               <Share2 className="h-4 w-4" />

@@ -55,6 +55,8 @@ export type PlaybackStatus = 'idle' | 'playing' | 'paused';
  * Server-authoritative playback state.
  * `positionMs` is the track position at server time `updatedAt`.
  * While playing, the live position is `positionMs + (serverNow - updatedAt)`.
+ * With live sync, `updatedAt` may be slightly in the future: the track is scheduled to start
+ * then, and until then the position stays at `positionMs`.
  */
 export interface PlaybackState {
   status: PlaybackStatus;
@@ -76,6 +78,12 @@ export interface RoomSettings {
    */
   anyoneCanAdd: boolean;
   voteSkipEnabled: boolean;
+  /**
+   * Live sync: starts, resumes and seeks are scheduled a moment ahead (`playback.updatedAt` lies in
+   * the future), so every device presses play at the same instant instead of starting late and
+   * catching up. Off: playback starts immediately, as it did before the feature existed.
+   */
+  liveSync: boolean;
 }
 
 export interface RoomSnapshot {

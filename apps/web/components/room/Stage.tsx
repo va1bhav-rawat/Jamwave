@@ -11,12 +11,16 @@ import { useWakeLock } from '@/lib/useWakeLock';
 import { cn } from '@/lib/utils';
 import { Avatar } from './Avatar';
 import { Equalizer } from './Equalizer';
+import { LiveSyncLoader } from './LiveSync';
 
 export function Stage() {
   const playback = useRoomStore((s) => s.snapshot?.playback ?? null);
   const needsGesture = useRoomStore((s) => s.sync.needsGesture);
   const volume = useRoomStore((s) => s.volume);
   const videoSize = useRoomStore((s) => s.videoSize);
+  const liveSync = useRoomStore((s) => s.snapshot?.settings.liveSync ?? true);
+  const liveStart = useRoomStore((s) => s.sync.liveStart);
+  const audioDelayMs = useRoomStore((s) => s.audioDelayMs);
   const anyoneCanAdd = useRoomStore((s) => s.snapshot?.settings.anyoneCanAdd ?? true);
   const addedBy = useRoomStore((s) => {
     const id = s.snapshot?.playback.track?.addedBy.id;
@@ -26,6 +30,8 @@ export function Stage() {
   const coarse = useMediaQuery('(pointer: coarse)');
   const { resume } = useSyncedPlayer(hostRef, playback, {
     volume,
+    scheduledStarts: liveSync,
+    audioDelayMs,
     // YouTube's own controls everywhere: their gear menu is the only way to pick a video quality,
     // and on phones their fullscreen button is the way into picture-in-picture. Play/pause/seek
     // made there are forwarded to the room (or snapped back) by the callbacks below.
@@ -88,6 +94,10 @@ export function Stage() {
             ref={hostRef}
             className="absolute inset-0 [&>div]:h-full [&>div]:w-full [&>iframe]:h-full [&>iframe]:w-full"
           />
+          {/* Covers the player only for the moment before a scheduled start, never while it plays. */}
+          {track && liveStart !== 'idle' && !needsGesture ? (
+            <LiveSyncLoader late={liveStart === 'late'} title={track.title} />
+          ) : null}
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import type { SearchResult } from '@jamwave/shared';
+import { TIMING, type SearchResult } from '@jamwave/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../lib/errors';
 import { RoomManager, type ChangeReason } from '../rooms/RoomManager';
@@ -101,6 +101,7 @@ describe('RoomManager', () => {
   it('advances to the next track when the current one ends', () => {
     const { manager, changes } = build();
     const { room, participant } = manager.createRoom({ hostName: 'Ana', socketId: 's1' });
+    room.updateSettings({ liveSync: false });
     room.addTracks([item('a', 3_000), item('b', 3_000)], { id: participant.id, name: 'Ana' });
     manager.commit(room, 'queue');
     expect(room.playback.track?.providerId).toBe('a');
@@ -108,6 +109,22 @@ describe('RoomManager', () => {
     expect(room.playback.track?.providerId).toBe('b');
     expect(changes.at(-1)).toBe('track-ended');
     vi.advanceTimersByTime(3_000 + 500);
+    expect(room.playback.status).toBe('idle');
+  });
+
+  it('with live sync, ends each track a full length after its scheduled start', () => {
+    const { manager } = build();
+    const { room, participant } = manager.createRoom({ hostName: 'Ana', socketId: 's1' });
+    expect(room.settings.liveSync).toBe(true);
+    room.addTracks([item('a', 3_000), item('b', 3_000)], { id: participant.id, name: 'Ana' });
+    manager.commit(room, 'queue');
+    // Not cut short by the lead: 'a' is still playing a moment before its real end.
+    vi.advanceTimersByTime(TIMING.LIVE_START_LEAD_MS + 3_000 - 100);
+    expect(room.playback.track?.providerId).toBe('a');
+    vi.advanceTimersByTime(100 + 500);
+    expect(room.playback.track?.providerId).toBe('b');
+    expect(room.playback.updatedAt).toBeGreaterThan(Date.now());
+    vi.advanceTimersByTime(TIMING.LIVE_START_LEAD_MS + 3_000 + 500);
     expect(room.playback.status).toBe('idle');
   });
 

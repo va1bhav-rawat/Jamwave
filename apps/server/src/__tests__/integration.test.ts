@@ -9,7 +9,7 @@ import type {
   SkipVoteResult,
 } from '@jamwave/shared';
 import { createHmac } from 'node:crypto';
-import { encodeAccountToken, type AccountClaims } from '@jamwave/shared';
+import { TIMING, encodeAccountToken, type AccountClaims } from '@jamwave/shared';
 import pino from 'pino';
 import { io as connect, type Socket } from 'socket.io-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -119,6 +119,35 @@ afterAll(async () => {
 });
 
 describe('jamwave server end to end', () => {
+  it('live sync: on by default, only the host switches it, off starts at once', async () => {
+    const host = client();
+    const created = await request<JoinResult>(host, 'room:create', { name: 'Host' });
+    const code = created.snapshot.code;
+    expect(created.snapshot.settings.liveSync).toBe(true);
+    const guest = client();
+    await request<JoinResult>(guest, 'room:join', { code, name: 'Guest' });
+    await expect(request(guest, 'room:settings', { liveSync: false })).rejects.toThrow(/FORBIDDEN/);
+
+    const rejoin = () =>
+      request<JoinResult>(host, 'room:join', { code, name: 'Host', reclaim: created.self });
+
+    // On: the first track is scheduled ahead of the server clock, for everyone.
+    await request(host, 'queue:add', { items: [result('one'), result('two')] });
+    const scheduled = (await rejoin()).snapshot;
+    expect(scheduled.playback.status).toBe('playing');
+    const lead = scheduled.playback.updatedAt - scheduled.serverTime;
+    expect(lead).toBeGreaterThan(0);
+    expect(lead).toBeLessThanOrEqual(TIMING.LIVE_START_LEAD_MS);
+
+    // Off: the next track starts immediately, as before the feature.
+    await request(host, 'room:settings', { liveSync: false });
+    await request(host, 'playback:skip');
+    const immediate = (await rejoin()).snapshot;
+    expect(immediate.settings.liveSync).toBe(false);
+    expect(immediate.playback.track?.providerId).toBe('two');
+    expect(immediate.playback.updatedAt).toBeLessThanOrEqual(immediate.serverTime);
+  });
+
   it('knows signed-in people by account, answers presence lookups and bans by account', async () => {
     const host = client();
     const created = await request<JoinResult>(host, 'room:create', {
@@ -136,7 +165,8 @@ describe('jamwave server end to end', () => {
     });
     expect(joined.snapshot.participants.find((p) => p.name === 'Eve')?.username).toBeUndefined();
 
-    const presence = (url: string, init: RequestInit) => fetch(`http://127.0.0.1:${port}${url}`, init);
+    const presence = (url: string, init: RequestInit) =>
+      fetch(`http://127.0.0.1:${port}${url}`, init);
     const body = JSON.stringify({ ids: ['acct-ana', 'acct-nobody'] });
     const headers = { authorization: `Bearer ${TOKEN_SECRET}`, 'content-type': 'application/json' };
     expect((await presence('/api/presence', { method: 'POST', body })).status).toBe(401);
@@ -163,7 +193,11 @@ describe('jamwave server end to end', () => {
     await request(host, 'participant:remove', { participantId: bobJoin.self.participantId });
     expect(await told).toEqual({ reason: 'removed' });
     await expect(
-      request(bob, 'room:join', { code, name: 'Bobby', accountToken: accountToken('acct-bob', 'bob') }),
+      request(bob, 'room:join', {
+        code,
+        name: 'Bobby',
+        accountToken: accountToken('acct-bob', 'bob'),
+      }),
     ).rejects.toThrow(/BANNED/);
   });
 

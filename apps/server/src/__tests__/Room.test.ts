@@ -1,11 +1,12 @@
-import { LIMITS, type SearchResult } from '@jamwave/shared';
+import { LIMITS, TIMING, type SearchResult } from '@jamwave/shared';
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../lib/errors';
 import { Room } from '../rooms/Room';
 
-function makeRoom() {
+/** Live sync is off here: these tests pin down the immediate-start behaviour it must preserve. */
+function makeRoom(liveSync = false) {
   const clock = { t: 1_000_000 };
-  const room = new Room('ABC234', { name: 'Test jam' }, () => clock.t);
+  const room = new Room('ABC234', { name: 'Test jam', liveSync }, () => clock.t);
   return { room, clock };
 }
 
@@ -270,6 +271,94 @@ describe('Room queue and playback', () => {
     expect(room.endsAt()).toBe(1_000_000 + 120_000);
     room.pause();
     expect(room.endsAt()).toBeNull();
+  });
+});
+
+describe('Room live sync', () => {
+  const START = TIMING.LIVE_START_LEAD_MS;
+  const RESUME = TIMING.LIVE_RESUME_LEAD_MS;
+
+  it('is on by default and can be switched off', () => {
+    const room = new Room('ABC234', {}, () => 0);
+    expect(room.snapshot().settings.liveSync).toBe(true);
+    room.updateSettings({ liveSync: false });
+    expect(room.snapshot().settings.liveSync).toBe(false);
+  });
+
+  it('schedules a new track ahead and holds the position until then', () => {
+    const { room, clock } = makeRoom(true);
+    room.addTracks([item('a', 120_000)], by);
+    expect(room.playback.status).toBe('playing');
+    expect(room.playback.updatedAt).toBe(1_000_000 + START);
+    expect(room.position).toBe(0);
+    clock.t += START;
+    expect(room.position).toBe(0);
+    clock.t += 10_000;
+    expect(room.position).toBe(10_000);
+    // The whole track still plays: the end moves out by the lead.
+    expect(room.endsAt()).toBe(1_000_000 + START + 120_000);
+  });
+
+  it('schedules the next track ahead on skip and on jumping to a queued track', () => {
+    const { room, clock } = makeRoom(true);
+    const { added } = room.addTracks([item('a'), item('b'), item('c')], by);
+    clock.t += 50_000;
+    room.skip();
+    expect(room.playback.track?.providerId).toBe('b');
+    expect(room.playback.updatedAt).toBe(clock.t + START);
+    clock.t += 50_000;
+    room.play(added[2]!.id);
+    expect(room.playback.track?.providerId).toBe('c');
+    expect(room.playback.updatedAt).toBe(clock.t + START);
+  });
+
+  it('resumes after the shorter lead, from where it was paused', () => {
+    const { room, clock } = makeRoom(true);
+    room.addTracks([item('a')], by);
+    clock.t += START + 30_000;
+    room.pause();
+    expect(room.playback.positionMs).toBe(30_000);
+    expect(room.playback.updatedAt).toBe(clock.t);
+    room.play();
+    expect(room.playback.updatedAt).toBe(clock.t + RESUME);
+    expect(room.position).toBe(30_000);
+    clock.t += RESUME + 5_000;
+    expect(room.position).toBe(35_000);
+  });
+
+  it('lands a seek together while playing, and at once while paused', () => {
+    const { room, clock } = makeRoom(true);
+    room.addTracks([item('a')], by);
+    clock.t += 20_000;
+    room.seek(90_000);
+    expect(room.playback.updatedAt).toBe(clock.t + RESUME);
+    expect(room.position).toBe(90_000);
+    clock.t += RESUME + 1_000;
+    expect(room.position).toBe(91_000);
+    room.pause();
+    room.seek(10_000);
+    expect(room.playback.updatedAt).toBe(clock.t);
+    expect(room.position).toBe(10_000);
+  });
+
+  it('pausing before a scheduled start keeps the start position', () => {
+    const { room, clock } = makeRoom(true);
+    room.addTracks([item('a')], by);
+    clock.t += 400;
+    room.pause();
+    expect(room.playback.positionMs).toBe(0);
+    expect(room.endsAt()).toBeNull();
+  });
+
+  it('switching it off applies from the next start, not to what is playing', () => {
+    const { room, clock } = makeRoom(true);
+    room.addTracks([item('a'), item('b')], by);
+    const scheduled = room.playback.updatedAt;
+    room.updateSettings({ liveSync: false });
+    expect(room.playback.updatedAt).toBe(scheduled);
+    clock.t += 5_000;
+    room.skip();
+    expect(room.playback.updatedAt).toBe(clock.t);
   });
 });
 

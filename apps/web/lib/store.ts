@@ -37,7 +37,20 @@ export interface SyncInfo {
   reason: string;
   /** How long the last seek took until playback resumed (ms). */
   seekCostMs: number;
+  /**
+   * Live sync: 'waiting' while this player is held for a scheduled start, 'late' while it missed
+   * one and is catching up, 'idle' otherwise.
+   */
+  liveStart: LiveStart;
+  /** Live sync: how early this device fires play (ms), learned from earlier starts. */
+  startLatencyMs: number;
+  /** Live sync: time from the last play command to the player reporting PLAYING (ms). */
+  startCostMs: number;
+  /** Live sync: drift right after the last scheduled start (ms); the accuracy actually achieved. */
+  startDriftMs: number;
 }
+
+export type LiveStart = 'idle' | 'waiting' | 'late';
 
 /** Player size preference: 'small' caps the video box so YouTube picks a lower resolution. */
 export type VideoSize = 'auto' | 'small';
@@ -58,6 +71,8 @@ export interface RoomStore {
   sync: SyncInfo;
   volume: number;
   videoSize: VideoSize;
+  /** Extra speaker delay of this device (ms), compensated by running the player ahead. */
+  audioDelayMs: number;
 
   setStatus: (status: RoomStatus) => void;
   setConnected: (connected: boolean) => void;
@@ -71,6 +86,7 @@ export interface RoomStore {
   setSync: (patch: Partial<SyncInfo>) => void;
   setVolume: (volume: number) => void;
   setVideoSize: (size: VideoSize) => void;
+  setAudioDelay: (ms: number) => void;
   setEnded: (reason: RoomClosedReason) => void;
   reset: () => void;
 }
@@ -87,6 +103,10 @@ const initialSync: SyncInfo = {
   strikes: 0,
   reason: 'none',
   seekCostMs: 0,
+  liveStart: 'idle',
+  startLatencyMs: TIMING.LIVE_START_LATENCY_MS,
+  startCostMs: 0,
+  startDriftMs: 0,
 };
 
 /** Sync fields that start over with every track. */
@@ -132,6 +152,7 @@ export const useRoomStore = create<RoomStore>()((set, get) => ({
   sync: initialSync,
   volume: 80,
   videoSize: 'auto',
+  audioDelayMs: 0,
 
   setStatus: (status) => set({ status }),
   setConnected: (connected) => set({ connected }),
@@ -181,6 +202,11 @@ export const useRoomStore = create<RoomStore>()((set, get) => ({
   setVideoSize: (size) => {
     session.setVideoSize(size);
     set({ videoSize: size });
+  },
+  setAudioDelay: (ms) => {
+    const clamped = Math.min(TIMING.AUDIO_DELAY_MAX_MS, Math.max(0, Math.round(ms)));
+    session.setAudioDelay(clamped);
+    set({ audioDelayMs: clamped });
   },
   setEnded: (reason) => {
     const code = get().snapshot?.code;

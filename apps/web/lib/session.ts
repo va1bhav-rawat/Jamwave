@@ -9,6 +9,7 @@ import type { SearchResult } from '@jamwave/shared';
 const NICKNAME_KEY = 'jamwave:nickname';
 const VOLUME_KEY = 'jamwave:volume';
 const VIDEO_SIZE_KEY = 'jamwave:videoSize';
+const AUDIO_DELAY_KEY = 'jamwave:audioDelay';
 const RECENT_JAMS_KEY = 'jamwave:recentJams';
 const LAST_QUEUE_KEY = 'jamwave:lastQueue';
 const DEVICE_KEY = 'jamwave:deviceId';
@@ -162,6 +163,14 @@ export const session = {
   },
   setVideoSize(size: 'auto' | 'small'): void {
     write(local, VIDEO_SIZE_KEY, size);
+  },
+  /** Extra delay (ms) of this device's speakers, e.g. Bluetooth; the player runs that far ahead. */
+  getAudioDelay(): number {
+    const value = Number(read(local, AUDIO_DELAY_KEY));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  },
+  setAudioDelay(ms: number): void {
+    write(local, AUDIO_DELAY_KEY, ms > 0 ? String(Math.round(ms)) : null);
   },
   /** Jams this device was in during the last day, most recent first (reference-stable). */
   getRecentJams(now: number = Date.now()): RecentJam[] {

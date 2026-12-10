@@ -1,6 +1,7 @@
 import {
   LIMITS,
   PARTICIPANT_COLORS,
+  TIMING,
   getPlaybackPosition,
   getTrackEndsAt,
   type ChatMessage,
@@ -73,6 +74,7 @@ export class Room {
       everyoneControls: settings.everyoneControls ?? true,
       anyoneCanAdd: settings.anyoneCanAdd ?? true,
       voteSkipEnabled: settings.voteSkipEnabled ?? true,
+      liveSync: settings.liveSync ?? true,
     };
     this.playback = { status: 'idle', track: null, positionMs: 0, updatedAt: this.createdAt };
   }
@@ -273,6 +275,8 @@ export class Room {
     }
     if (patch.anyoneCanAdd !== undefined) this.settings.anyoneCanAdd = patch.anyoneCanAdd;
     if (patch.voteSkipEnabled !== undefined) this.settings.voteSkipEnabled = patch.voteSkipEnabled;
+    // Takes effect from the next start, resume or seek; what is playing now is left alone.
+    if (patch.liveSync !== undefined) this.settings.liveSync = patch.liveSync;
     this.bump();
   }
 
@@ -332,6 +336,15 @@ export class Room {
     return getPlaybackPosition(this.playback, this.now());
   }
 
+  /**
+   * Live sync: how far ahead a start is scheduled, so every device can be loaded and press play
+   * at the same instant. Zero with the setting off, which is exactly the old behaviour.
+   */
+  private lead(kind: 'start' | 'resume'): number {
+    if (!this.settings.liveSync) return 0;
+    return kind === 'start' ? TIMING.LIVE_START_LEAD_MS : TIMING.LIVE_RESUME_LEAD_MS;
+  }
+
   /** Resume, start the next track, or jump to a specific queued track. */
   play(trackId?: string): void {
     const t = this.now();
@@ -345,7 +358,7 @@ export class Room {
       return;
     }
     if (this.playback.status === 'paused' && this.playback.track) {
-      this.playback = { ...this.playback, status: 'playing', updatedAt: t };
+      this.playback = { ...this.playback, status: 'playing', updatedAt: t + this.lead('resume') };
       this.bump();
       return;
     }
@@ -371,7 +384,9 @@ export class Room {
     if (!track) return;
     let position = Math.max(0, Math.floor(positionMs));
     if (track.durationMs > 0) position = Math.min(position, track.durationMs);
-    this.playback = { ...this.playback, positionMs: position, updatedAt: this.now() };
+    // While playing, everyone jumps together at a scheduled instant; a paused seek is immediate.
+    const lead = this.playback.status === 'playing' ? this.lead('resume') : 0;
+    this.playback = { ...this.playback, positionMs: position, updatedAt: this.now() + lead };
     this.bump();
   }
 
@@ -435,7 +450,7 @@ export class Room {
   }
 
   private startTrack(track: Track, at: number): void {
-    this.playback = { status: 'playing', track, positionMs: 0, updatedAt: at };
+    this.playback = { status: 'playing', track, positionMs: 0, updatedAt: at + this.lead('start') };
     this.skipVotes.clear();
     this.bump();
   }
